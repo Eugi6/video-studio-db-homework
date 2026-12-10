@@ -1,4 +1,4 @@
-# HW7 — Транзакции
+# HW8 — Транзакции
 
 [Схема БД](../HW2/homework2.sql). T1 и T2 — два подключения.
 
@@ -297,6 +297,350 @@ COMMIT;
 После отката ко второй точке остаётся видео, но не статус `done`. После отката к первой видео исчезает, а `editing` сохраняется.
 
 ![3.2 Две точки сохранения](screenshots/13_savepoints.png)
+
+## Дополнительные сценарии
+
+
+```sql
+INSERT INTO studio_order (order_id, client_id, description) SELECT g, 2, 'HW8' FROM generate_series(201, 211) g;
+```
+
+### COMMIT — второй сценарий
+
+```sql
+-- T1
+BEGIN;
+
+-- T1
+INSERT INTO video (video_id, order_id, description) VALUES (201, 201, 'Монтаж');
+
+-- T1
+UPDATE studio_order SET status = 'editing' WHERE order_id = 201;
+
+-- T1
+COMMIT;
+
+-- T1
+SELECT status, (SELECT count(*) FROM video WHERE order_id = 201) FROM studio_order WHERE order_id = 201;
+```
+
+![Результат](screenshots/extra_01.png)
+
+Изменения сохранились.
+
+### ROLLBACK — второй сценарий
+
+```sql
+-- T1
+BEGIN;
+
+-- T1
+INSERT INTO video (video_id, order_id, description) VALUES (202, 202, 'Монтаж');
+
+-- T1
+UPDATE studio_order SET status = 'editing' WHERE order_id = 202;
+
+-- T1
+ROLLBACK;
+
+-- T1
+SELECT status, (SELECT count(*) FROM video WHERE order_id = 202) FROM studio_order WHERE order_id = 202;
+```
+
+![Результат](screenshots/extra_02.png)
+
+Изменения не сохранились.
+
+### Ошибка в транзакции — второй сценарий
+
+```sql
+-- T1
+BEGIN;
+
+-- T1
+INSERT INTO video (video_id, order_id, description) VALUES (203, 203, 'Монтаж');
+
+-- T1
+UPDATE studio_order SET status = 'editing' WHERE order_id = 203;
+
+-- T1
+SELECT 1 / 0;
+
+-- T1
+ROLLBACK;
+
+-- T1
+SELECT status, (SELECT count(*) FROM video WHERE order_id = 203) FROM studio_order WHERE order_id = 203;
+```
+
+![Результат](screenshots/extra_03.png)
+
+Изменения не сохранились.
+
+### READ UNCOMMITTED — грязное чтение
+
+```sql
+-- T1
+BEGIN;
+
+-- T1
+UPDATE studio_order SET description = 'Новая версия' WHERE order_id = 204;
+
+-- T2
+BEGIN ISOLATION LEVEL READ UNCOMMITTED;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 204;
+
+-- T1
+ROLLBACK;
+
+-- T2
+COMMIT;
+```
+
+![Результат](screenshots/extra_04.png)
+
+T2 не увидела незакоммиченное изменение.
+
+### READ COMMITTED — грязное чтение
+
+```sql
+-- T1
+BEGIN;
+
+-- T1
+UPDATE studio_order SET description = 'Новая версия' WHERE order_id = 205;
+
+-- T2
+BEGIN ISOLATION LEVEL READ COMMITTED;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 205;
+
+-- T1
+ROLLBACK;
+
+-- T2
+COMMIT;
+```
+
+![Результат](screenshots/extra_05.png)
+
+T2 не увидела незакоммиченное изменение.
+
+### READ COMMITTED — повторное чтение
+
+```sql
+-- T2
+BEGIN ISOLATION LEVEL READ COMMITTED;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 206;
+
+-- T1
+BEGIN;
+
+-- T1
+UPDATE studio_order SET description = 'Новая версия' WHERE order_id = 206;
+
+-- T1
+COMMIT;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 206;
+
+-- T2
+COMMIT;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 206;
+```
+
+![Результат](screenshots/extra_06.png)
+
+При повторном SELECT видна новая версия.
+
+### REPEATABLE READ — повторное чтение
+
+```sql
+-- T2
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 208;
+
+-- T1
+BEGIN;
+
+-- T1
+UPDATE studio_order SET description = 'Новая версия' WHERE order_id = 208;
+
+-- T1
+COMMIT;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 208;
+
+-- T2
+COMMIT;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 208;
+```
+
+![Результат](screenshots/extra_08.png)
+
+Новая версия видна только после COMMIT.
+
+### READ COMMITTED — фантом
+
+```sql
+-- T2
+BEGIN ISOLATION LEVEL READ COMMITTED;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 207;
+
+-- T1
+BEGIN;
+
+-- T1
+INSERT INTO video (video_id, order_id, description) VALUES (207, 207, 'Монтаж');
+
+-- T1
+COMMIT;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 207;
+
+-- T2
+COMMIT;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 207;
+```
+
+![Результат](screenshots/extra_07.png)
+
+Второй SELECT видит новую строку.
+
+### REPEATABLE READ — фантом
+
+```sql
+-- T2
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 209;
+
+-- T1
+BEGIN;
+
+-- T1
+INSERT INTO video (video_id, order_id, description) VALUES (209, 209, 'Монтаж');
+
+-- T1
+COMMIT;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 209;
+
+-- T2
+COMMIT;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 209;
+```
+
+![Результат](screenshots/extra_09.png)
+
+Второй SELECT не видит новую строку.
+
+### SERIALIZABLE — конкурирующие вставки
+
+```sql
+-- T1
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+
+-- T2
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+
+-- T1
+SELECT count(*) FROM video WHERE order_id = 210;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 210;
+
+-- T1
+INSERT INTO video (video_id, order_id, description) VALUES (310, 210, 'Черновик');
+
+-- T2
+INSERT INTO video (video_id, order_id, description) VALUES (311, 210, 'Черновик');
+
+-- T1
+COMMIT;
+
+-- T2
+COMMIT;
+
+-- T2
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+
+-- T2
+INSERT INTO video (video_id, order_id, description) SELECT 311, 210, 'Черновик' WHERE NOT EXISTS (SELECT 1 FROM video WHERE order_id = 210);
+
+-- T2
+COMMIT;
+
+-- T2
+SELECT count(*) FROM video WHERE order_id = 210;
+```
+
+![Результат](screenshots/extra_10.png)
+
+Вторая транзакция не прошла, после повтора осталось одно видео.
+
+### SERIALIZABLE — конкурирующие обновления
+
+```sql
+-- T2
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 211;
+
+-- T1
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+
+-- T1
+UPDATE studio_order SET description = 'Новая версия' WHERE order_id = 211;
+
+-- T1
+COMMIT;
+
+-- T2
+UPDATE studio_order SET description = 'Финальная версия' WHERE order_id = 211;
+
+-- T2
+ROLLBACK;
+
+-- T2
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+
+-- T2
+UPDATE studio_order SET description = 'Финальная версия' WHERE order_id = 211;
+
+-- T2
+COMMIT;
+
+-- T2
+SELECT description FROM studio_order WHERE order_id = 211;
+```
+
+![Результат](screenshots/extra_11.png)
+
+После ошибки повторили транзакцию.
 
 ## Выводы
 
